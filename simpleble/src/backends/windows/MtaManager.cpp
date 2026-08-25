@@ -5,6 +5,7 @@ namespace WinRT {
 
 MtaManager::MtaManager() {
     mta_thread_ = std::thread(&MtaManager::mta_thread_func, this);
+    mta_thread_id_ = mta_thread_.get_id();
 }
 
 MtaManager::~MtaManager() {

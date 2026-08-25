@@ -12,12 +12,12 @@
 #include "winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h"
 #include "winrt/Windows.Devices.Bluetooth.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
-#include <atomic>
 #include <map>
 #include <memory>
-#include <thread>
+#include <mutex>
 
 using namespace winrt::Windows::Devices::Bluetooth;
 using namespace winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
@@ -40,7 +40,7 @@ struct gatt_service_t {
     std::map<BluetoothUUID, gatt_characteristic_t> characteristics;
 };
 
-class PeripheralWindows : public PeripheralBase {
+class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_this<PeripheralWindows> {
   public:
     PeripheralWindows(BluetoothLEDevice device);
     PeripheralWindows(advertising_data_t advertising_data);
@@ -104,48 +104,13 @@ class PeripheralWindows : public PeripheralBase {
     uint16_t mtu_;
     bool connectable_;
     winrt::event_token connection_status_changed_token_;
-    // Set when ConnectionParametersChanged is subscribed (Windows 10 2004+).
-    // Used to re-assert ThroughputOptimized whenever Windows renegotiates the
-    // connection interval — which it does aggressively every time a new BLE
-    // device connects, extending older devices' intervals from ~7.5 ms to
-    // ~67 ms (drops notify rate from ~100 Hz to ~15 Hz).
-    winrt::event_token connection_params_changed_token_;
 
-    // Preferred-connection-parameters request. Must stay alive (keeping the
-    // shared_ptr / WinRT handle) to keep the preference asserted with Windows.
-    BluetoothLEPreferredConnectionParametersRequest preferred_connection_params_request_{nullptr};
-
-    // Explicit long-lived GattSession held for this device. Created via
-    // GattSession::FromDeviceIdAsync BEFORE GATT discovery so that we can assert
-    // MaintainConnection(true) on the SAME session object that Windows will use
-    // for the actual connection — as opposed to `service.Session()` which
-    // returns a temporary wrapper whose MaintainConnection setting appears to
-    // get reset when the wrapper is released.
-    GattSession gatt_session_{nullptr};
-
-    // Watchdog thread that periodically re-asserts ThroughputOptimized. Belt-
-    // and-suspenders fallback in case ConnectionParametersChanged events are
-    // delivered late or not at all on a given driver / Windows build.
-    std::thread conn_param_watchdog_thread_;
-    std::atomic<bool> conn_param_watchdog_running_{false};
-
-    // Target max interval in milliseconds (ThroughputOptimized max is 15 ms).
-    // When the observed ConnectionInterval exceeds this, we re-request.
-    static constexpr int64_t kPreferredMaxIntervalMs = 20;
-
-    // Re-request ThroughputOptimized connection parameters if the current
-    // connection interval exceeds the target. Safe to call concurrently.
-    // Must be invoked via MtaManager::execute_sync (accesses device_).
-    void _reapply_preferred_connection_parameters_locked_mta();
-    // Public-facing trampoline: submits the reapply task to MtaManager and
-    // returns once it has executed.
-    void _reapply_preferred_connection_parameters();
-    // Unregister the ConnectionParametersChanged handler and release the
-    // preferred-parameters request. Must run on MTA.
-    void _teardown_connection_parameters_watch_locked_mta();
-    // Start / stop the watchdog thread.
-    void _conn_param_watchdog_start();
-    void _conn_param_watchdog_stop();
+    // Detach one connection generation and close its retained GATT services
+    // exactly once. Event handlers and the destructor both use this path;
+    // explicit disconnect only requests BluetoothLEDevice::Close and lets the
+    // resulting event finalize state.
+    void _finalize_connection_locked_mta(const BluetoothLEDevice& event_device, uint64_t expected_generation,
+                                         bool notify_disconnected);
 
     // Internal state for deferred (non-blocking) disconnect mode
     // Only active when Config::WinRT::use_deferred_disconnect == true
@@ -153,7 +118,11 @@ class PeripheralWindows : public PeripheralBase {
     std::atomic<ConnectionState> connection_state_{ConnectionState::Disconnected};
 
     std::condition_variable disconnection_cv_;
+    // Guards device_, connection_status_changed_token_ and generation
+    // snapshots. gatt_map_ is transferred under this mutex and otherwise only
+    // accessed inside MtaManager's serialized execution domain.
     std::mutex disconnection_mutex_;
+    uint64_t connection_generation_{0};
 
     std::map<BluetoothUUID, gatt_service_t> gatt_map_;
 
