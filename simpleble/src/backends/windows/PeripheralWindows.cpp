@@ -32,12 +32,13 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// Six live discovery attempts have five waits between them. Deriving the
+// Three live discovery attempts have two waits between them. Deriving the
 // attempt count from the schedule makes a final-failure out-of-bounds read
 // impossible when the backoff list changes.
-constexpr std::array<int, 5> kGattDiscoveryBackoffMs = {150, 300, 500, 900, 1500};
+constexpr std::array<int, 2> kGattDiscoveryBackoffMs = {150, 300};
 constexpr size_t kGattDiscoveryMaxAttempts = kGattDiscoveryBackoffMs.size() + 1;
-static_assert(kGattDiscoveryMaxAttempts == 6, "GATT discovery retry contract changed");
+static_assert(kGattDiscoveryMaxAttempts == 3, "GATT discovery retry contract changed");
+constexpr uint32_t kConnectOperationTimeoutMs = 3000;
 
 }  // namespace
 
@@ -71,7 +72,9 @@ PeripheralWindows::~PeripheralWindows() {
         std::lock_guard<std::mutex> lock(disconnection_mutex_);
         device = device_;
         generation = connection_generation_;
-        needs_finalization = device_ != nullptr || connection_status_changed_token_ || !gatt_map_.empty();
+        needs_finalization = device_ != nullptr || connection_status_changed_token_ ||
+                             connection_params_changed_token_ || preferred_connection_params_request_ != nullptr ||
+                             !gatt_map_.empty();
     }
     // If the event callback released the final shared_ptr on the backend MTA,
     // it has already detached every WinRT object. Avoid recursively submitting
@@ -139,19 +142,25 @@ void PeripheralWindows::connect() {
     }
 
     MtaManager::get().execute_sync([this]() {
-        auto device = async_get(BluetoothLEDevice::FromBluetoothAddressAsync(_str_to_mac_address(address_)));
+        // Paired handles are tied to the owning radio. Reusing them avoids an
+        // address lookup while Windows is still restoring the pairing record.
+        BluetoothLEDevice device = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(disconnection_mutex_);
+            device = device_;
+        }
+        const bool reused_paired_handle = device != nullptr;
+        if (!reused_paired_handle) {
+            device = async_get_for(BluetoothLEDevice::FromBluetoothAddressAsync(_str_to_mac_address(address_)),
+                                   kConnectOperationTimeoutMs);
+        }
         {
             std::lock_guard<std::mutex> lock(disconnection_mutex_);
             device_ = device;
             ++connection_generation_;
         }
 
-        // Leave connection scheduling at the Windows default. Forcing either
-        // end of the throughput/concurrent-capacity tradeoff is unsafe here:
-        // this backend cannot know the adapter-wide workload or whether the
-        // caller has one 100 Hz tracker or many lower-rate devices.
-        //
-        // We also intentionally do NOT pin a GattSession (via
+        // We intentionally do NOT pin a GattSession (via
         // GattSession::FromDeviceIdAsync + MaintainConnection(true)) here.
         // Pinning the session pre-connect caused GATT service discovery to
         // fail with status=Unreachable on second-launch reconnects: Windows
@@ -160,6 +169,11 @@ void PeripheralWindows::connect() {
         // was stuck. service.Session().MaintainConnection(true) runs
         // only after successful discovery inside _attempt_connect(), preserving
         // the existing reconnect-safe behavior without a persistent member.
+        // Dormant paired handles must establish GATT before requesting faster
+        // parameters; requesting them early can stall wake/reconnect.
+        if (!reused_paired_handle) {
+            _reapply_preferred_connection_parameters_locked_mta();
+        }
     });
 
     // Attempt GATT service discovery via Uncached mode, which is the only mode
@@ -180,16 +194,16 @@ void PeripheralWindows::connect() {
     // previous app process that didn't disconnect cleanly, which is the
     // dominant cause of the second-launch failure on certain BLE dongles.
     bool discovery_ok = false;
-    // 150, 300, 500, 900, 1500 ms — total ~3.3 s worst case.
+    // Each uncached operation has a three-second bound. The two short waits
+    // keep offline devices from monopolizing reconnect for a minute.
     for (size_t attempt = 0; attempt < kGattDiscoveryMaxAttempts; ++attempt) {
-        if (_attempt_connect(false /* use_cached */)) {
+        if (_attempt_connect(false /* use_cached */, kConnectOperationTimeoutMs)) {
             discovery_ok = true;
             break;
         }
 
-        // The sixth and final failed attempt has no following wait. Keeping
-        // this guard before indexing the five-element backoff table prevents
-        // the previous kBackoffMs[5] undefined read.
+        // The final failed attempt has no following wait. Keep the guard
+        // before indexing the backoff table.
         if (attempt == kGattDiscoveryBackoffMs.size()) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(kGattDiscoveryBackoffMs.at(attempt)));
 
@@ -203,24 +217,30 @@ void PeripheralWindows::connect() {
             try {
                 MtaManager::get().execute_sync([this]() {
                     BluetoothLEDevice previous_device = nullptr;
+                    uint64_t previous_generation = 0;
                     {
                         std::lock_guard<std::mutex> lock(disconnection_mutex_);
                         previous_device = device_;
+                        previous_generation = connection_generation_;
                     }
+                    _finalize_connection_locked_mta(previous_device, previous_generation, false);
                     if (previous_device != nullptr) {
                         try {
                             previous_device.Close();
                         } catch (...) {
                         }
                     }
-                    auto device = async_get(
-                        BluetoothLEDevice::FromBluetoothAddressAsync(_str_to_mac_address(address_)));
+                    auto device = async_get_for(
+                        BluetoothLEDevice::FromBluetoothAddressAsync(_str_to_mac_address(address_)),
+                        kConnectOperationTimeoutMs);
                     {
                         std::lock_guard<std::mutex> lock(disconnection_mutex_);
                         device_ = device;
                         ++connection_generation_;
+                        connection_state_ = ConnectionState::Connecting;
                     }
                     if (device == nullptr) return;
+                    _reapply_preferred_connection_parameters_locked_mta();
                 });
             } catch (...) {}
             // Extra settle time after the handle reset.
@@ -286,6 +306,42 @@ void PeripheralWindows::connect() {
                 }
                 return false;
             }
+
+            // Reassert throughput preferences when Windows renegotiates the
+            // interval. Both callbacks use weak owners and generation checks
+            // so events from an old connection cannot affect a reconnect.
+            try {
+                auto parameters_token = connected_device.ConnectionParametersChanged(
+                    [weak_self, generation](const BluetoothLEDevice device, const auto& /*args*/) {
+                        try {
+                            if (auto self = weak_self.lock()) {
+                                MtaManager::get().execute_sync([self, device, generation]() {
+                                    {
+                                        std::lock_guard<std::mutex> lock(self->disconnection_mutex_);
+                                        if (generation != self->connection_generation_ || self->device_ == nullptr ||
+                                            winrt::get_abi(self->device_) != winrt::get_abi(device)) {
+                                            return;
+                                        }
+                                    }
+                                    self->_reapply_preferred_connection_parameters_locked_mta();
+                                });
+                            }
+                        } catch (...) {
+                        }
+                    });
+                {
+                    std::lock_guard<std::mutex> lock(disconnection_mutex_);
+                    current_generation = generation == connection_generation_ && device_ != nullptr;
+                    if (current_generation) connection_params_changed_token_ = parameters_token;
+                }
+                if (!current_generation) {
+                    connected_device.ConnectionParametersChanged(parameters_token);
+                    return false;
+                }
+            } catch (...) {
+                // Older Windows builds may not expose the preference API.
+            }
+            _reapply_preferred_connection_parameters_locked_mta();
             if (connected_device.ConnectionStatus() != BluetoothConnectionStatus::Connected) {
                 _finalize_connection_locked_mta(connected_device, generation, true);
                 return false;
@@ -634,7 +690,7 @@ void PeripheralWindows::_subscribe(BluetoothUUID const& service, BluetoothUUID c
     });
 }
 
-bool PeripheralWindows::_attempt_connect(bool use_cached) {
+bool PeripheralWindows::_attempt_connect(bool use_cached, uint32_t timeout_ms) {
     const BluetoothCacheMode cache_mode =
         use_cached ? BluetoothCacheMode::Cached : BluetoothCacheMode::Uncached;
 
@@ -643,7 +699,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached) {
     // failing in the user's logs, which otherwise just show the final
     // "GATT service discovery failed after all retries" message).
     try {
-        return MtaManager::get().execute_sync<bool>([this, cache_mode, use_cached]() {
+        return MtaManager::get().execute_sync<bool>([this, cache_mode, use_cached, timeout_ms]() {
             gatt_map_.clear();
             if (device_ == nullptr) {
                 SIMPLEBLE_LOG_WARN(fmt::format("[{}] _attempt_connect: device_ is null", address_));
@@ -651,7 +707,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached) {
             }
             // We need to cache all services, characteristics and descriptors in the class, else
             // the underlying objects will be garbage collected.
-            auto services_result = async_get(device_.GetGattServicesAsync(cache_mode));
+            auto services_result = async_get_for(device_.GetGattServicesAsync(cache_mode), timeout_ms);
             if (services_result.Status() != GattCommunicationStatus::Success) {
                 SIMPLEBLE_LOG_WARN(fmt::format("[{}] GetGattServicesAsync failed (cached={}): status={}", address_,
                                                use_cached, static_cast<int>(services_result.Status())));
@@ -687,7 +743,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached) {
                 // Fetch the service characteristics (same cache mode as the
                 // services fetch for consistency; without this a Cached services
                 // fetch but Uncached characteristics fetch can re-fail mid-way).
-                auto characteristics_result = async_get(service.GetCharacteristicsAsync(cache_mode));
+                auto characteristics_result = async_get_for(service.GetCharacteristicsAsync(cache_mode), timeout_ms);
                 if (characteristics_result.Status() != GattCommunicationStatus::Success) {
                     SIMPLEBLE_LOG_WARN(
                         fmt::format("[{}] GetCharacteristicsAsync failed (cached={}, service={}): status={}", address_,
@@ -706,7 +762,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached) {
                     std::string characteristic_uuid = guid_to_uuid(characteristic.Uuid());
 
                     // Fetch the characteristic descriptors (same cache mode).
-                    auto descriptors_result = async_get(characteristic.GetDescriptorsAsync(cache_mode));
+                    auto descriptors_result = async_get_for(characteristic.GetDescriptorsAsync(cache_mode), timeout_ms);
                     if (descriptors_result.Status() != GattCommunicationStatus::Success) {
                         SIMPLEBLE_LOG_WARN(fmt::format(
                             "[{}] GetDescriptorsAsync failed (cached={}, char={}): status={}", address_, use_cached,
@@ -756,10 +812,48 @@ bool PeripheralWindows::_attempt_connect(bool use_cached) {
     }
 }
 
+void PeripheralWindows::_reapply_preferred_connection_parameters_locked_mta() {
+    BluetoothLEDevice device = nullptr;
+    uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(disconnection_mutex_);
+        if (device_ == nullptr) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (last_connection_parameter_request_.time_since_epoch() !=
+                std::chrono::steady_clock::duration::zero() &&
+            now - last_connection_parameter_request_ <
+                std::chrono::milliseconds(kConnectionParameterRetryCooldownMs)) {
+            return;
+        }
+        last_connection_parameter_request_ = now;
+        device = device_;
+        generation = connection_generation_;
+    }
+    try {
+        // Request outside the state lock because Windows may raise a
+        // synchronous event. Keep the request only for the same generation.
+        auto request = device.RequestPreferredConnectionParameters(
+            BluetoothLEPreferredConnectionParameters::ThroughputOptimized());
+        BluetoothLEPreferredConnectionParametersRequest previous_request{nullptr};
+        {
+            std::lock_guard<std::mutex> lock(disconnection_mutex_);
+            if (generation == connection_generation_ && device_ != nullptr) {
+                previous_request = std::move(preferred_connection_params_request_);
+                preferred_connection_params_request_ = std::move(request);
+            }
+        }
+        // Release the previous WinRT request after leaving the state lock.
+    } catch (...) {
+        // A rejected preference must not fail an otherwise usable connection.
+    }
+}
+
 void PeripheralWindows::_finalize_connection_locked_mta(const BluetoothLEDevice& event_device,
                                                         uint64_t expected_generation, bool notify_disconnected) {
     BluetoothLEDevice detached_device = nullptr;
     winrt::event_token detached_token{};
+    winrt::event_token detached_parameters_token{};
+    BluetoothLEPreferredConnectionParametersRequest detached_request{nullptr};
     std::map<BluetoothUUID, gatt_service_t> detached_services;
 
     {
@@ -773,6 +867,10 @@ void PeripheralWindows::_finalize_connection_locked_mta(const BluetoothLEDevice&
         detached_device = device_;
         detached_token = connection_status_changed_token_;
         connection_status_changed_token_ = {};
+        detached_parameters_token = connection_params_changed_token_;
+        connection_params_changed_token_ = {};
+        detached_request = std::move(preferred_connection_params_request_);
+        last_connection_parameter_request_ = {};
         detached_services.swap(gatt_map_);
         device_ = nullptr;
         ++connection_generation_;
@@ -788,6 +886,13 @@ void PeripheralWindows::_finalize_connection_locked_mta(const BluetoothLEDevice&
         } catch (...) {
         }
     }
+    if (detached_device != nullptr && detached_parameters_token) {
+        try {
+            detached_device.ConnectionParametersChanged(detached_parameters_token);
+        } catch (...) {
+        }
+    }
+    detached_request = nullptr;
     for (auto& [uuid, service] : detached_services) {
         if (service.obj) {
             try {

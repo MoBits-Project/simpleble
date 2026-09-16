@@ -13,6 +13,7 @@
 #include "winrt/Windows.Devices.Bluetooth.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -104,6 +105,14 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     uint16_t mtu_;
     bool connectable_;
     winrt::event_token connection_status_changed_token_;
+    winrt::event_token connection_params_changed_token_;
+    BluetoothLEPreferredConnectionParametersRequest preferred_connection_params_request_{nullptr};
+    static constexpr int64_t kConnectionParameterRetryCooldownMs = 2000;
+    std::chrono::steady_clock::time_point last_connection_parameter_request_{};
+
+    // Serialized with connection cleanup. The cooldown prevents an OS
+    // parameter event from feeding back into an endless request/event loop.
+    void _reapply_preferred_connection_parameters_locked_mta();
 
     // Detach one connection generation and close its retained GATT services
     // exactly once. Event handlers and the destructor both use this path;
@@ -136,7 +145,7 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     // etc. Paired devices have their service structure persisted by Windows, so
     // Cached mode often succeeds on reconnect where Uncached fails (observed
     // with certain third-party BLE dongles).
-    bool _attempt_connect(bool use_cached = false);
+    bool _attempt_connect(bool use_cached, uint32_t timeout_ms);
 
     gatt_characteristic_t& _fetch_characteristic(const BluetoothUUID& service_uuid,
                                                  const BluetoothUUID& characteristic_uuid);
