@@ -4,7 +4,9 @@
 #include <simpleble/Peripheral.h>
 
 #include <climits>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <map>
 
 void simpleble_peripheral_release_handle(simpleble_peripheral_t handle) {
@@ -303,6 +305,9 @@ simpleble_err_t simpleble_peripheral_manufacturer_data_get(simpleble_peripheral_
         }
 
         auto& selected_manufacturer_data = *it;
+        if (selected_manufacturer_data.second.size() > sizeof(manufacturer_data->data)) {
+            return SIMPLEBLE_FAILURE;
+        }
         manufacturer_data->manufacturer_id = selected_manufacturer_data.first;
         manufacturer_data->data_length = selected_manufacturer_data.second.size();
         memcpy(manufacturer_data->data, selected_manufacturer_data.second.data(),
@@ -376,6 +381,49 @@ simpleble_err_t simpleble_peripheral_write_command(simpleble_peripheral_t handle
     }
 }
 
+// Report the current discovery cache without reading characteristic values or
+// issuing writes. Preserve the original subscription error if inspection fails.
+static void log_notify_discovery_snapshot(SimpleBLE::Peripheral* peripheral) noexcept {
+    try {
+        const bool connected = peripheral->is_connected();
+        std::fprintf(stderr, "BLE discovery snapshot: connected=%d source=current_cache\n", connected);
+        if (!connected) {
+            // Peripheral::services() returns advertisements when disconnected;
+            // these must not be mistaken for a discovered GATT service list.
+            return;
+        }
+        auto services = peripheral->services();
+        std::fprintf(stderr, "BLE discovery snapshot: services=%zu\n", services.size());
+        size_t service_count = 0;
+        for (auto& discovered_service : services) {
+            if (service_count++ >= 32) {
+                std::fprintf(stderr, "BLE discovery snapshot: service output truncated\n");
+                break;
+            }
+            auto characteristics = discovered_service.characteristics();
+            std::fprintf(stderr, "BLE discovered service: uuid=%.36s characteristics=%zu\n",
+                         discovered_service.uuid().c_str(), characteristics.size());
+            size_t characteristic_count = 0;
+            for (auto& discovered_characteristic : characteristics) {
+                if (characteristic_count++ >= 32) {
+                    std::fprintf(stderr, "BLE discovery snapshot: characteristic output truncated\n");
+                    break;
+                }
+                std::fprintf(stderr, "BLE discovered characteristic: uuid=%.36s notify=%d indicate=%d\n",
+                             discovered_characteristic.uuid().c_str(),
+                             discovered_characteristic.can_notify(), discovered_characteristic.can_indicate());
+            }
+        }
+        if (!peripheral->is_connected()) {
+            std::fprintf(stderr, "BLE discovery snapshot: invalidated_by_disconnect=1\n");
+        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "BLE discovery snapshot failed: %s\n", error.what());
+    } catch (...) {
+        std::fprintf(stderr, "BLE discovery snapshot failed: unknown exception\n");
+    }
+}
+
 simpleble_err_t simpleble_peripheral_notify(simpleble_peripheral_t handle, simpleble_uuid_t service,
                                             simpleble_uuid_t characteristic,
                                             void (*callback)(simpleble_peripheral_t, simpleble_uuid_t, simpleble_uuid_t,
@@ -393,7 +441,17 @@ simpleble_err_t simpleble_peripheral_notify(simpleble_peripheral_t handle, simpl
                                         userdata);
                            });
         return SIMPLEBLE_SUCCESS;
+    } catch (const std::exception& error) {
+        // Keep the platform's GATT/authentication error: returning only FAILURE
+        // hid the reason for the application's subsequent disconnect.
+        std::fprintf(stderr, "BLE notify failed: service=%.36s characteristic=%.36s: %s\n",
+                     service.value, characteristic.value, error.what());
+        log_notify_discovery_snapshot(peripheral);
+        return SIMPLEBLE_FAILURE;
     } catch (...) {
+        std::fprintf(stderr, "BLE notify failed: service=%.36s characteristic=%.36s: unknown exception\n",
+                     service.value, characteristic.value);
+        log_notify_discovery_snapshot(peripheral);
         return SIMPLEBLE_FAILURE;
     }
 }

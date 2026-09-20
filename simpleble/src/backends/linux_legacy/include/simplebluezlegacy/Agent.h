@@ -46,7 +46,9 @@ class Agent : public SimpleDBusLegacy::Proxy {
 
   private:
     std::shared_ptr<Agent1> agent1();
-    Capabilities _capabilities;
+    // Match BlueZ's fallback for an unspecified capability, without reading
+    // an uninitialized enum when the backend registers its default agent.
+    Capabilities _capabilities = KeyboardDisplay;
 };
 
 }  // namespace SimpleBluezLegacy

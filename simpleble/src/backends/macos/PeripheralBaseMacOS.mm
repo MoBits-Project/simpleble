@@ -418,9 +418,11 @@
             [self.peripheral setNotifyValue:YES forCharacteristic:characteristic];
         }
 
-        // CCCD write が反映されないと以後 notify が一切来なくなるので、長過ぎない範囲で
-        // タイムアウトを入れる。2 秒は congestion 復帰でも十分な余裕。
-        WAIT_UNTIL_FALSE_WITH_TIMEOUT(self, task.pending, 2.0);
+        // CCCD write が反映されないと以後 notify が一切来なくなるのでタイムアウトは
+        // 必要。ただし、暗号化必須の characteristic ではこの呼び出しを契機に macOS の
+        // passkey UI が開き、ユーザー入力と MITM pairing の完了まで待たされる。
+        // 2 秒では正常な初回 pairing を先に切断してしまうため、入力時間を含む猶予を持つ。
+        WAIT_UNTIL_FALSE_WITH_TIMEOUT(self, task.pending, 30.0);
 
         BOOL stillPending = NO;
         @synchronized(self) {
