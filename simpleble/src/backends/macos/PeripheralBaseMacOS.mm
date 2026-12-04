@@ -13,6 +13,19 @@
 #import <optional>
 #import <string>
 
+// On iOS a write without response is only handed to CoreBluetooth while
+// canSendWriteWithoutResponse is YES. Otherwise it throws at once and nothing
+// is written, now or later: CoreBluetooth would keep the payload and send it
+// at an unknown later time, ahead of every command written after it. macOS
+// keeps the previous unchecked write. Tests may set the macro explicitly.
+#ifndef SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT
+#if TARGET_OS_IOS
+#define SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT 1
+#else
+#define SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT 0
+#endif
+#endif
+
 #define WAIT_UNTIL_FALSE(obj, var)                \
     do {                                          \
         BOOL _tmpVar = YES;                       \
@@ -393,9 +406,26 @@
 
     @synchronized(task) {
         // NOTE: This write is unacknowledged.
+#if SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT
+        // Read under the same lock as the write, so no other write of this
+        // peripheral uses the credit in between.
+        BOOL accepted = NO;
+        @synchronized(self) {
+            accepted = self.peripheral.canSendWriteWithoutResponse;
+            if (accepted) {
+                [self.peripheral writeValue:payload forCharacteristic:characteristic type:CBCharacteristicWriteWithoutResponse];
+            }
+        }
+
+        if (!accepted) {
+            throw SimpleBLE::Exception::OperationFailed("Characteristic " + std::string([characteristic.UUID.UUIDString UTF8String]) +
+                                                        " Write Command refused: no write without response credit");
+        }
+#else
         @synchronized(self) {
             [self.peripheral writeValue:payload forCharacteristic:characteristic type:CBCharacteristicWriteWithoutResponse];
         }
+#endif
     }
 }
 

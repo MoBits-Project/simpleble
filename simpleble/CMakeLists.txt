@@ -452,3 +452,40 @@ if(SIMPLEBLE_TEST)
 
     target_link_libraries(simpleble_test PRIVATE simpleble::simpleble GTest::gtest)
 endif()
+
+# Apple hosts: PeripheralBaseMacOS writeCommand: against a fake CBPeripheral,
+# built once with the iOS write policy (1) and once with the macOS one (0).
+# Only the sources the backend file needs are compiled in, so each executable
+# holds exactly one PeripheralBaseMacOS.
+option(SIMPLEBLE_TEST_APPLE_WRITE_CREDIT "Build the CoreBluetooth write without response credit test" OFF)
+if(SIMPLEBLE_TEST_APPLE_WRITE_CREDIT)
+    if(NOT SIMPLEBLE_BACKEND_MACOS)
+        message(FATAL_ERROR "SIMPLEBLE_TEST_APPLE_WRITE_CREDIT needs a macOS host build")
+    endif()
+    foreach(policy IN ITEMS 0 1)
+        set(write_credit_test simpleble_write_credit_test_${policy})
+        add_executable(${write_credit_test}
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/apple/write_command_credit_test.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/macos/PeripheralBaseMacOS.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/macos/Utils.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/common/ServiceBase.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/common/CharacteristicBase.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/common/DescriptorBase.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Exceptions.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Logging.cpp)
+        set_target_properties(${write_credit_test} PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED YES
+            CXX_EXTENSIONS NO)
+        target_include_directories(${write_credit_test} PRIVATE
+            ${SIMPLEBLE_PRIVATE_INCLUDES}
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/macos
+            ${PROJECT_BINARY_DIR}/export)
+        target_compile_definitions(${write_credit_test} PRIVATE
+            ${PRIVATE_COMPILE_DEFINITIONS}
+            SIMPLEBLE_STATIC_DEFINE
+            SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT=${policy})
+        target_compile_options(${write_credit_test} PRIVATE -fobjc-arc)
+        target_link_libraries(${write_credit_test} PRIVATE "-framework Foundation" "-framework CoreBluetooth")
+    endforeach()
+endif()
