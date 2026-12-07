@@ -45,7 +45,7 @@ class PeripheralBase {
     virtual bool is_connectable() = 0;
     virtual bool is_paired() = 0;
     virtual void unpair() = 0;
-    virtual void renew_bond(bool) { throw Exception::OperationNotSupported(); }
+    virtual BondRenewalResult renew_bond(bool, bool) { return BondRenewalResult::Refused; }
 
     /**
      * Available services (if the peripheral is connected).

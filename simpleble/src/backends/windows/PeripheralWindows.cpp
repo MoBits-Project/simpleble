@@ -2,10 +2,11 @@
 #pragma comment(lib, "windowsapp")
 
 #include "PeripheralWindows.h"
+#include "BondRenewal.h"
 #include "CommonUtils.h"
 #include "GattSecurity.h"
-#include "Utils.h"
 #include "MtaManager.h"
+#include "Utils.h"
 
 #include "../common/CharacteristicBase.h"
 #include "../common/DescriptorBase.h"
@@ -41,6 +42,7 @@ constexpr std::array<int, 2> kGattDiscoveryBackoffMs = {150, 300};
 constexpr size_t kGattDiscoveryMaxAttempts = kGattDiscoveryBackoffMs.size() + 1;
 static_assert(kGattDiscoveryMaxAttempts == 3, "GATT discovery retry contract changed");
 constexpr uint32_t kConnectOperationTimeoutMs = 3000;
+constexpr uint32_t kBondPairingTimeoutMs = 30000;
 
 template <class Result>
 bool gatt_requires_link_security(const Result& result) {
@@ -478,43 +480,99 @@ bool PeripheralWindows::is_paired() { throw Exception::OperationNotSupported(); 
 
 void PeripheralWindows::unpair() { throw Exception::OperationNotSupported(); }
 
-void PeripheralWindows::renew_bond(bool require_authenticated) {
+BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool resume) {
     using namespace winrt::Windows::Devices::Enumeration;
-    MtaManager::get().execute_sync([this, require_authenticated]() {
-        BluetoothLEDevice device = nullptr;
-        uint64_t generation = 0;
-        {
-            std::lock_guard<std::mutex> lock(disconnection_mutex_);
-            device = device_;
-            generation = connection_generation_;
-        }
-        if (device == nullptr) {
-            device = async_get_for(BluetoothLEDevice::FromBluetoothAddressAsync(_str_to_mac_address(address_)),
-                                   kConnectOperationTimeoutMs);
-        }
-        if (!device || device.BluetoothAddress() != _str_to_mac_address(address_)) {
-            throw Exception::OperationFailed("Cannot resolve the paired Bluetooth device");
-        }
-        const auto pairing = device.DeviceInformation().Pairing();
-        const auto protection = pairing.ProtectionLevel();
-        if (!pairing.IsPaired() ||
-            (protection != DevicePairingProtectionLevel::EncryptionAndAuthentication &&
-             (require_authenticated || protection != DevicePairingProtectionLevel::Encryption))) {
-            throw Exception::OperationFailed("Cannot renew a bond at the required protection level");
-        }
+    return MtaManager::get().execute_sync<BondRenewalResult>([this, require_authenticated, resume]() {
+        const auto failure = [this]() {
+            return bond_renewal_pending_ ? BondRenewalResult::Pending : BondRenewalResult::Refused;
+        };
+        if (resume != bond_renewal_pending_ || require_authenticated) return failure();
 
-        // Release any GATT session before turning over the OS bond. The
-        // caller repeats uncached discovery and subscriptions after pairing.
-        _finalize_connection_locked_mta(device, generation, false);
-        device.Close();
-        const auto removed = async_get_for(pairing.UnpairAsync(), TEN_SECONDS_IN_MSECS).Status();
-        if (removed != DeviceUnpairingResultStatus::Unpaired &&
-            removed != DeviceUnpairingResultStatus::AlreadyUnpaired) {
-            throw Exception::OperationFailed("Windows could not remove the previous bond");
-        }
-        const auto paired = async_get_for(pairing.PairAsync(protection), TEN_SECONDS_IN_MSECS);
-        if (paired.Status() != DevicePairingResultStatus::Paired || paired.ProtectionLevelUsed() < protection) {
-            throw Exception::OperationFailed("Windows could not renew the bond at its previous protection level");
+        try {
+            if (bond_operation_ && bond_operation_.Status() == Foundation::AsyncStatus::Started) {
+                return failure();
+            }
+            bond_operation_ = nullptr;
+
+            BluetoothLEDevice device = nullptr;
+            uint64_t generation = 0;
+            {
+                std::lock_guard<std::mutex> lock(disconnection_mutex_);
+                device = device_;
+                generation = connection_generation_;
+            }
+            const auto address = _str_to_mac_address(address_);
+            if (!device) {
+                device = async_get_for(BluetoothLEDevice::FromBluetoothAddressAsync(address),
+                                       kConnectOperationTimeoutMs);
+            }
+            if (!device || device.BluetoothAddress() != address) return failure();
+
+            const auto pairing = device.DeviceInformation().Pairing();
+            constexpr auto protection = DevicePairingProtectionLevel::Encryption;
+            const auto has_encryption = [](DevicePairingProtectionLevel used) {
+                return used == protection || used == DevicePairingProtectionLevel::EncryptionAndAuthentication;
+            };
+            const bool paired = pairing.IsPaired();
+            if (resume && paired) {
+                // Windows may have completed the earlier operation or the
+                // user may have paired in Settings. Verify before retrying GATT.
+                if (!has_encryption(pairing.ProtectionLevel())) return failure();
+                bond_renewal_pending_ = false;
+                return BondRenewalResult::Completed;
+            }
+            if (resume && !pairing.CanPair()) return failure();
+            if (!resume &&
+                !can_replace_bond(require_authenticated, paired, paired && pairing.ProtectionLevel() == protection)) {
+                return failure();
+            }
+
+            // Register the desktop-supported ceremony before touching the
+            // existing bond. Windows owns the system consent dialog.
+            const auto custom = pairing.Custom();
+            if (!custom) return failure();
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(TEN_SECONDS_IN_MSECS + kBondPairingTimeoutMs);
+            auto accepting = std::make_shared<std::atomic<bool>>(false);
+            const auto token = custom.PairingRequested(
+                [accepting, deadline](const DeviceInformationCustomPairing&,
+                                      const DevicePairingRequestedEventArgs& args) {
+                    if (accepting->load() && std::chrono::steady_clock::now() < deadline &&
+                        args.PairingKind() == DevicePairingKinds::ConfirmOnly) {
+                        args.Accept();
+                    }
+                });
+            struct PairingRegistration {
+                const DeviceInformationCustomPairing& custom;
+                const winrt::event_token token;
+                std::atomic<bool>& accepting;
+                ~PairingRegistration() {
+                    accepting.store(false);
+                    custom.PairingRequested(token);
+                }
+            } registration{custom, token, *accepting};
+
+            _finalize_connection_locked_mta(device, generation, false);
+            device.Close();
+            return replace_bond(
+                bond_renewal_pending_, resume, [&]() { return pairing.UnpairAsync(); },
+                [&](const auto& operation) {
+                    bond_operation_ = operation.template as<Foundation::IAsyncInfo>();
+                    const auto removed = async_get_for(operation, TEN_SECONDS_IN_MSECS).Status();
+                    return removed == DeviceUnpairingResultStatus::Unpaired ||
+                           removed == DeviceUnpairingResultStatus::AlreadyUnpaired;
+                },
+                [&]() {
+                    accepting->store(true);
+                    const auto operation = custom.PairAsync(DevicePairingKinds::ConfirmOnly, protection);
+                    bond_operation_ = operation.as<Foundation::IAsyncInfo>();
+                    const auto paired_result = async_get_for(operation, kBondPairingTimeoutMs);
+                    return (paired_result.Status() == DevicePairingResultStatus::Paired ||
+                            paired_result.Status() == DevicePairingResultStatus::AlreadyPaired) &&
+                           has_encryption(paired_result.ProtectionLevelUsed());
+                });
+        } catch (...) {
+            return failure();
         }
     });
 }

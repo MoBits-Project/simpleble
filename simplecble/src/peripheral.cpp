@@ -200,15 +200,23 @@ simpleble_err_t simpleble_peripheral_unpair(simpleble_peripheral_t handle) {
     }
 }
 
-simpleble_err_t simpleble_peripheral_renew_bond(simpleble_peripheral_t handle, bool require_authenticated) {
+simpleble_err_t simpleble_peripheral_renew_bond(simpleble_peripheral_t handle, bool require_authenticated,
+                                                bool resume) {
     if (handle == nullptr) return SIMPLEBLE_FAILURE;
     auto* peripheral = static_cast<SimpleBLE::Peripheral*>(handle);
     try {
-        peripheral->renew_bond(require_authenticated);
-        return SIMPLEBLE_SUCCESS;
+        switch (peripheral->renew_bond(require_authenticated, resume)) {
+            case SimpleBLE::BondRenewalResult::Completed:
+                return SIMPLEBLE_SUCCESS;
+            case SimpleBLE::BondRenewalResult::Pending:
+                return SIMPLEBLE_BOND_RENEWAL_PENDING;
+            case SimpleBLE::BondRenewalResult::Refused:
+                return SIMPLEBLE_FAILURE;
+        }
     } catch (...) {
         return SIMPLEBLE_FAILURE;
     }
+    return SIMPLEBLE_FAILURE;
 }
 
 size_t simpleble_peripheral_services_count(simpleble_peripheral_t handle) {

@@ -45,7 +45,7 @@ class SIMPLEBLE_EXPORT Peripheral {
     bool is_connectable();
     bool is_paired();
     void unpair();
-    void renew_bond(bool require_authenticated);
+    BondRenewalResult renew_bond(bool require_authenticated, bool resume);
 
     /**
      * @brief Provides a list of all services that are available on the peripheral.

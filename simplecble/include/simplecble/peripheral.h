@@ -131,11 +131,11 @@ SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_is_paired(simpleble_perip
  */
 SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_unpair(simpleble_peripheral_t handle);
 
-/* Windows only. Renew the existing bond for this peripheral at its previous
- * protection level. If require_authenticated is true, require authentication
- * on both the previous and renewed bond. */
+/* Windows only. Replace an existing bond only if its protection can be
+ * preserved. After SIMPLEBLE_BOND_RENEWAL_PENDING, resume the same operation
+ * on this handle with resume=true, without deleting a bond again. */
 SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_renew_bond(simpleble_peripheral_t handle,
-                                                                bool require_authenticated);
+                                                                  bool require_authenticated, bool resume);
 
 /**
  * @brief

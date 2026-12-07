@@ -13,6 +13,7 @@ typedef enum {
     SIMPLEBLE_SUCCESS = 0,
     SIMPLEBLE_FAILURE = 1,
     SIMPLEBLE_LINK_SECURITY_FAILURE = 2,
+    SIMPLEBLE_BOND_RENEWAL_PENDING = 3,
 } simpleble_err_t;
 
 typedef struct {

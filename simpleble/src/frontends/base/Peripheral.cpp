@@ -46,7 +46,9 @@ bool Peripheral::is_paired() { return (*this)->is_paired(); }
 
 void Peripheral::unpair() { return (*this)->unpair(); }
 
-void Peripheral::renew_bond(bool require_authenticated) { (*this)->renew_bond(require_authenticated); }
+BondRenewalResult Peripheral::renew_bond(bool require_authenticated, bool resume) {
+    return (*this)->renew_bond(require_authenticated, resume);
+}
 
 std::vector<Service> Peripheral::services() {
     return Factory::vector(is_connected() ? internal_->available_services() : internal_->advertised_services());

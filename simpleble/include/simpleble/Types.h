@@ -46,4 +46,6 @@ enum class OperatingSystem {
 // TODO: Add to_string functions for all enums.
 enum BluetoothAddressType : int32_t { PUBLIC = 0, RANDOM = 1, UNSPECIFIED = 2 };
 
+enum class BondRenewalResult { Completed, Refused, Pending };
+
 }  // namespace SimpleBLE

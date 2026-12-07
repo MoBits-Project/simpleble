@@ -62,7 +62,7 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     virtual bool is_connectable() override;
     virtual bool is_paired() override;
     virtual void unpair() override;
-    void renew_bond(bool require_authenticated) override;
+    BondRenewalResult renew_bond(bool require_authenticated, bool resume) override;
 
     virtual std::vector<std::shared_ptr<ServiceBase>> available_services() override;
     virtual std::vector<std::shared_ptr<ServiceBase>> advertised_services() override;
@@ -90,6 +90,9 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
 
   private:
     BluetoothLEDevice device_{nullptr};
+    // Both fields belong to the serialized MTA execution domain.
+    bool bond_renewal_pending_ = false;
+    winrt::Windows::Foundation::IAsyncInfo bond_operation_{nullptr};
 
     // NOTE: Calling device_.Name() or device_.BluetoothAddress() might
     // cause a crash on some devices.
