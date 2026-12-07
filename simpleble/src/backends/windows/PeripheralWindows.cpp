@@ -3,6 +3,7 @@
 
 #include "PeripheralWindows.h"
 #include "CommonUtils.h"
+#include "GattSecurity.h"
 #include "Utils.h"
 #include "MtaManager.h"
 
@@ -18,6 +19,7 @@
 
 #include "winrt/Windows.Foundation.Collections.h"
 #include "winrt/Windows.Foundation.h"
+#include "winrt/Windows.Devices.Enumeration.h"
 #include "winrt/Windows.Storage.Streams.h"
 #include "winrt/base.h"
 
@@ -39,6 +41,13 @@ constexpr std::array<int, 2> kGattDiscoveryBackoffMs = {150, 300};
 constexpr size_t kGattDiscoveryMaxAttempts = kGattDiscoveryBackoffMs.size() + 1;
 static_assert(kGattDiscoveryMaxAttempts == 3, "GATT discovery retry contract changed");
 constexpr uint32_t kConnectOperationTimeoutMs = 3000;
+
+template <class Result>
+bool gatt_requires_link_security(const Result& result) {
+    if (result.Status() != GattCommunicationStatus::ProtocolError) return false;
+    const auto error = result.ProtocolError();
+    return error && needs_link_security(error.Value());
+}
 
 }  // namespace
 
@@ -194,13 +203,15 @@ void PeripheralWindows::connect() {
     // previous app process that didn't disconnect cleanly, which is the
     // dominant cause of the second-launch failure on certain BLE dongles.
     bool discovery_ok = false;
+    bool link_security_failure = false;
     // Each uncached operation has a three-second bound. The two short waits
     // keep offline devices from monopolizing reconnect for a minute.
     for (size_t attempt = 0; attempt < kGattDiscoveryMaxAttempts; ++attempt) {
-        if (_attempt_connect(false /* use_cached */, kConnectOperationTimeoutMs)) {
+        if (_attempt_connect(false /* use_cached */, kConnectOperationTimeoutMs, link_security_failure)) {
             discovery_ok = true;
             break;
         }
+        if (link_security_failure) break;
 
         // The final failed attempt has no following wait. Keep the guard
         // before indexing the backoff table.
@@ -392,6 +403,7 @@ void PeripheralWindows::connect() {
             });
         } catch (...) {}
 
+        if (link_security_failure) throw Exception::LinkSecurityFailure();
         const std::string msg = discovery_ok
             ? "Failed to connect to device."
             : "GATT service discovery failed (device may be reachable but services could not be enumerated).";
@@ -465,6 +477,47 @@ bool PeripheralWindows::is_connectable() { return connectable_; }
 bool PeripheralWindows::is_paired() { throw Exception::OperationNotSupported(); }
 
 void PeripheralWindows::unpair() { throw Exception::OperationNotSupported(); }
+
+void PeripheralWindows::renew_bond(bool require_authenticated) {
+    using namespace winrt::Windows::Devices::Enumeration;
+    MtaManager::get().execute_sync([this, require_authenticated]() {
+        BluetoothLEDevice device = nullptr;
+        uint64_t generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(disconnection_mutex_);
+            device = device_;
+            generation = connection_generation_;
+        }
+        if (device == nullptr) {
+            device = async_get_for(BluetoothLEDevice::FromBluetoothAddressAsync(_str_to_mac_address(address_)),
+                                   kConnectOperationTimeoutMs);
+        }
+        if (!device || device.BluetoothAddress() != _str_to_mac_address(address_)) {
+            throw Exception::OperationFailed("Cannot resolve the paired Bluetooth device");
+        }
+        const auto pairing = device.DeviceInformation().Pairing();
+        const auto protection = pairing.ProtectionLevel();
+        if (!pairing.IsPaired() ||
+            (protection != DevicePairingProtectionLevel::EncryptionAndAuthentication &&
+             (require_authenticated || protection != DevicePairingProtectionLevel::Encryption))) {
+            throw Exception::OperationFailed("Cannot renew a bond at the required protection level");
+        }
+
+        // Release any GATT session before turning over the OS bond. The
+        // caller repeats uncached discovery and subscriptions after pairing.
+        _finalize_connection_locked_mta(device, generation, false);
+        device.Close();
+        const auto removed = async_get_for(pairing.UnpairAsync(), TEN_SECONDS_IN_MSECS).Status();
+        if (removed != DeviceUnpairingResultStatus::Unpaired &&
+            removed != DeviceUnpairingResultStatus::AlreadyUnpaired) {
+            throw Exception::OperationFailed("Windows could not remove the previous bond");
+        }
+        const auto paired = async_get_for(pairing.PairAsync(protection), TEN_SECONDS_IN_MSECS);
+        if (paired.Status() != DevicePairingResultStatus::Paired || paired.ProtectionLevelUsed() < protection) {
+            throw Exception::OperationFailed("Windows could not renew the bond at its previous protection level");
+        }
+    });
+}
 
 SharedPtrVector<ServiceBase> PeripheralWindows::available_services() {
     return MtaManager::get().execute_sync<SharedPtrVector<ServiceBase>>([this]() {
@@ -685,12 +738,13 @@ void PeripheralWindows::_subscribe(BluetoothUUID const& service, BluetoothUUID c
             gatt_characteristic.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(descriptor_value));
 
         if (result.Status() != GenericAttributeProfile::GattCommunicationStatus::Success) {
+            if (gatt_requires_link_security(result)) throw Exception::LinkSecurityFailure();
             throw SimpleBLE::Exception::OperationFailed();
         }
     });
 }
 
-bool PeripheralWindows::_attempt_connect(bool use_cached, uint32_t timeout_ms) {
+bool PeripheralWindows::_attempt_connect(bool use_cached, uint32_t timeout_ms, bool& link_security_failure) {
     const BluetoothCacheMode cache_mode =
         use_cached ? BluetoothCacheMode::Cached : BluetoothCacheMode::Uncached;
 
@@ -699,7 +753,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached, uint32_t timeout_ms) {
     // failing in the user's logs, which otherwise just show the final
     // "GATT service discovery failed after all retries" message).
     try {
-        return MtaManager::get().execute_sync<bool>([this, cache_mode, use_cached, timeout_ms]() {
+        return MtaManager::get().execute_sync<bool>([this, cache_mode, use_cached, timeout_ms, &link_security_failure]() {
             gatt_map_.clear();
             if (device_ == nullptr) {
                 SIMPLEBLE_LOG_WARN(fmt::format("[{}] _attempt_connect: device_ is null", address_));
@@ -709,6 +763,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached, uint32_t timeout_ms) {
             // the underlying objects will be garbage collected.
             auto services_result = async_get_for(device_.GetGattServicesAsync(cache_mode), timeout_ms);
             if (services_result.Status() != GattCommunicationStatus::Success) {
+                link_security_failure = gatt_requires_link_security(services_result);
                 SIMPLEBLE_LOG_WARN(fmt::format("[{}] GetGattServicesAsync failed (cached={}): status={}", address_,
                                                use_cached, static_cast<int>(services_result.Status())));
                 return false;
@@ -745,6 +800,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached, uint32_t timeout_ms) {
                 // fetch but Uncached characteristics fetch can re-fail mid-way).
                 auto characteristics_result = async_get_for(service.GetCharacteristicsAsync(cache_mode), timeout_ms);
                 if (characteristics_result.Status() != GattCommunicationStatus::Success) {
+                    link_security_failure = gatt_requires_link_security(characteristics_result);
                     SIMPLEBLE_LOG_WARN(
                         fmt::format("[{}] GetCharacteristicsAsync failed (cached={}, service={}): status={}", address_,
                                     use_cached, service_uuid, static_cast<int>(characteristics_result.Status())));
@@ -764,6 +820,7 @@ bool PeripheralWindows::_attempt_connect(bool use_cached, uint32_t timeout_ms) {
                     // Fetch the characteristic descriptors (same cache mode).
                     auto descriptors_result = async_get_for(characteristic.GetDescriptorsAsync(cache_mode), timeout_ms);
                     if (descriptors_result.Status() != GattCommunicationStatus::Success) {
+                        link_security_failure = gatt_requires_link_security(descriptors_result);
                         SIMPLEBLE_LOG_WARN(fmt::format(
                             "[{}] GetDescriptorsAsync failed (cached={}, char={}): status={}", address_, use_cached,
                             characteristic_uuid, static_cast<int>(descriptors_result.Status())));

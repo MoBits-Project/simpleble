@@ -5,6 +5,15 @@
 
 #include <simpleble/Utils.h>
 
+#include "../../src/backends/windows/GattSecurity.h"
+
+TEST(GattSecurity, SeparatesLinkSecurityFromOtherAttErrors) {
+    for (unsigned error = 0; error <= UINT8_MAX; ++error) {
+        EXPECT_EQ(SimpleBLE::WinRT::needs_link_security(static_cast<uint8_t>(error)),
+                  error == 0x05 || error == 0x0f);
+    }
+}
+
 TEST(Utils, GetOS) {
     switch (SimpleBLE::get_operating_system()) {
         case SimpleBLE::OperatingSystem::WINDOWS:

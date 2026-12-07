@@ -62,6 +62,7 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     virtual bool is_connectable() override;
     virtual bool is_paired() override;
     virtual void unpair() override;
+    void renew_bond(bool require_authenticated) override;
 
     virtual std::vector<std::shared_ptr<ServiceBase>> available_services() override;
     virtual std::vector<std::shared_ptr<ServiceBase>> advertised_services() override;
@@ -145,7 +146,7 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     // etc. Paired devices have their service structure persisted by Windows, so
     // Cached mode often succeeds on reconnect where Uncached fails (observed
     // with certain third-party BLE dongles).
-    bool _attempt_connect(bool use_cached, uint32_t timeout_ms);
+    bool _attempt_connect(bool use_cached, uint32_t timeout_ms, bool& link_security_failure);
 
     gatt_characteristic_t& _fetch_characteristic(const BluetoothUUID& service_uuid,
                                                  const BluetoothUUID& characteristic_uuid);

@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 
+#include <simpleble/Exceptions.h>
 #include <simpleble/Types.h>
 
 namespace SimpleBLE {
@@ -44,6 +45,7 @@ class PeripheralBase {
     virtual bool is_connectable() = 0;
     virtual bool is_paired() = 0;
     virtual void unpair() = 0;
+    virtual void renew_bond(bool) { throw Exception::OperationNotSupported(); }
 
     /**
      * Available services (if the peripheral is connected).

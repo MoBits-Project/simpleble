@@ -58,6 +58,11 @@ class SIMPLEBLE_EXPORT OperationFailed : public BaseException {
     OperationFailed(const std::string& err_msg);
 };
 
+class SIMPLEBLE_EXPORT LinkSecurityFailure : public OperationFailed {
+  public:
+    LinkSecurityFailure() : OperationFailed("GATT requires link authentication or encryption") {}
+};
+
 class SIMPLEBLE_EXPORT WinRTException : public BaseException {
   public:
     WinRTException(int32_t err_code, const std::string& err_msg);

@@ -123,6 +123,8 @@ simpleble_err_t simpleble_peripheral_connect(simpleble_peripheral_t handle) {
     try {
         peripheral->connect();
         return SIMPLEBLE_SUCCESS;
+    } catch (const SimpleBLE::Exception::LinkSecurityFailure&) {
+        return SIMPLEBLE_LINK_SECURITY_FAILURE;
     } catch (...) {
         return SIMPLEBLE_FAILURE;
     }
@@ -192,6 +194,17 @@ simpleble_err_t simpleble_peripheral_unpair(simpleble_peripheral_t handle) {
     SimpleBLE::Peripheral* peripheral = (SimpleBLE::Peripheral*)handle;
     try {
         peripheral->unpair();
+        return SIMPLEBLE_SUCCESS;
+    } catch (...) {
+        return SIMPLEBLE_FAILURE;
+    }
+}
+
+simpleble_err_t simpleble_peripheral_renew_bond(simpleble_peripheral_t handle, bool require_authenticated) {
+    if (handle == nullptr) return SIMPLEBLE_FAILURE;
+    auto* peripheral = static_cast<SimpleBLE::Peripheral*>(handle);
+    try {
+        peripheral->renew_bond(require_authenticated);
         return SIMPLEBLE_SUCCESS;
     } catch (...) {
         return SIMPLEBLE_FAILURE;
@@ -393,6 +406,8 @@ simpleble_err_t simpleble_peripheral_notify(simpleble_peripheral_t handle, simpl
                                         userdata);
                            });
         return SIMPLEBLE_SUCCESS;
+    } catch (const SimpleBLE::Exception::LinkSecurityFailure&) {
+        return SIMPLEBLE_LINK_SECURITY_FAILURE;
     } catch (...) {
         return SIMPLEBLE_FAILURE;
     }
