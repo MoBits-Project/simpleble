@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -45,7 +46,9 @@ class PeripheralBase {
     virtual bool is_connectable() = 0;
     virtual bool is_paired() = 0;
     virtual void unpair() = 0;
-    virtual BondRenewalResult renew_bond(bool, bool) { return BondRenewalResult::Refused; }
+    virtual BondRenewalResult renew_bond(bool, bool, std::chrono::steady_clock::time_point) {
+        return BondRenewalResult::Refused;
+    }
 
     /**
      * Available services (if the peripheral is connected).

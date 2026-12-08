@@ -2,6 +2,7 @@
 
 #include <simpleble/Types.h>
 #include <atomic>
+#include <chrono>
 
 namespace SimpleBLE::WinRT {
 
@@ -29,9 +30,11 @@ inline bool can_replace_bond(bool require_authenticated, bool is_paired, bool en
 }
 
 template <class BeginUnpair, class WaitForUnpair, class Pair>
-BondRenewalResult replace_bond(bool& pending, bool resume, BeginUnpair begin_unpair, WaitForUnpair wait_for_unpair,
-                               Pair pair) {
+BondRenewalResult replace_bond(
+    bool& pending, bool resume, BeginUnpair begin_unpair, WaitForUnpair wait_for_unpair, Pair pair,
+    std::chrono::steady_clock::time_point window_deadline = (std::chrono::steady_clock::time_point::max)()) {
     if (!resume) {
+        if (std::chrono::steady_clock::now() >= window_deadline) return BondRenewalResult::Refused;
         // Once the OS accepts an unpair request, a timeout can leave the
         // outcome unknown. Keep recovery available until we know it failed.
         const auto operation = begin_unpair();

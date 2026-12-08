@@ -483,7 +483,8 @@ bool PeripheralWindows::is_paired() { throw Exception::OperationNotSupported(); 
 
 void PeripheralWindows::unpair() { throw Exception::OperationNotSupported(); }
 
-BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool resume) {
+BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool resume,
+                                                std::chrono::steady_clock::time_point window_deadline) {
     using namespace winrt::Windows::Devices::Enumeration;
     const auto renewal_lifetime = shared_from_this();
     (void)renewal_lifetime;
@@ -495,7 +496,7 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
     if (resume != bond_renewal_pending_ || require_authenticated) return failure();
 
     try {
-        return MtaManager::get().execute_on_separate_mta<BondRenewalResult>([this, resume, failure]() {
+        return MtaManager::get().execute_on_separate_mta<BondRenewalResult>([this, resume, window_deadline, failure]() {
             if (bond_operation_ && bond_operation_.Status() == Foundation::AsyncStatus::Started) {
                 return failure();
             }
@@ -561,6 +562,7 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
                 }
             } registration{custom, token, *accepting};
 
+            if (std::chrono::steady_clock::now() >= window_deadline) return failure();
             MtaManager::get().execute_sync([this, device, generation]() {
                 _finalize_connection_locked_mta(device, generation, false);
                 device.Close();
@@ -574,6 +576,7 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
                            removed == DeviceUnpairingResultStatus::AlreadyUnpaired;
                 },
                 [&]() {
+                    if (resume && std::chrono::steady_clock::now() >= window_deadline) return false;
                     accepting->store(true);
                     const auto operation = custom.PairAsync(DevicePairingKinds::ConfirmOnly, protection);
                     bond_operation_ = operation.as<Foundation::IAsyncInfo>();
@@ -581,7 +584,8 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
                     return (paired_result.Status() == DevicePairingResultStatus::Paired ||
                             paired_result.Status() == DevicePairingResultStatus::AlreadyPaired) &&
                            has_encryption(paired_result.ProtectionLevelUsed());
-                });
+                },
+                window_deadline);
         });
     } catch (...) {
         return failure();

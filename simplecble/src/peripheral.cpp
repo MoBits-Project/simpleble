@@ -202,10 +202,18 @@ simpleble_err_t simpleble_peripheral_unpair(simpleble_peripheral_t handle) {
 
 simpleble_err_t simpleble_peripheral_renew_bond(simpleble_peripheral_t handle, bool require_authenticated,
                                                 bool resume) {
+    return simpleble_peripheral_renew_bond_with_window(handle, require_authenticated, resume, UINT32_MAX);
+}
+
+simpleble_err_t simpleble_peripheral_renew_bond_with_window(simpleble_peripheral_t handle, bool require_authenticated,
+                                                            bool resume, uint32_t window_remaining_ms) {
     if (handle == nullptr) return SIMPLEBLE_FAILURE;
+    const auto deadline = window_remaining_ms == UINT32_MAX
+                              ? std::chrono::steady_clock::time_point::max()
+                              : std::chrono::steady_clock::now() + std::chrono::milliseconds(window_remaining_ms);
     auto* peripheral = static_cast<SimpleBLE::Peripheral*>(handle);
     try {
-        switch (peripheral->renew_bond(require_authenticated, resume)) {
+        switch (peripheral->renew_bond(require_authenticated, resume, deadline)) {
             case SimpleBLE::BondRenewalResult::Completed:
                 return SIMPLEBLE_SUCCESS;
             case SimpleBLE::BondRenewalResult::Pending:

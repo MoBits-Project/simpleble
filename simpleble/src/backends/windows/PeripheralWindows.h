@@ -62,7 +62,8 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     virtual bool is_connectable() override;
     virtual bool is_paired() override;
     virtual void unpair() override;
-    BondRenewalResult renew_bond(bool require_authenticated, bool resume) override;
+    BondRenewalResult renew_bond(bool require_authenticated, bool resume,
+                                 std::chrono::steady_clock::time_point window_deadline) override;
 
     virtual std::vector<std::shared_ptr<ServiceBase>> available_services() override;
     virtual std::vector<std::shared_ptr<ServiceBase>> advertised_services() override;

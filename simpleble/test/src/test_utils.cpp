@@ -47,6 +47,19 @@ TEST(BondRenewal, CompletesOrReportsRemovalRefusalWithoutPairing) {
     EXPECT_EQ(pair_calls, 1u);
 }
 
+TEST(BondRenewal, ExpiredAdvertisementRefusesBeforeRemovingTheBond) {
+    using SimpleBLE::BondRenewalResult;
+    using SimpleBLE::WinRT::replace_bond;
+    bool pending = false;
+    unsigned unpair_calls = 0;
+    const auto begin = [&] { return ++unpair_calls; };
+    const auto success = [](auto...) { return true; };
+    EXPECT_EQ(replace_bond(pending, false, begin, success, success, std::chrono::steady_clock::now()),
+              BondRenewalResult::Refused);
+    EXPECT_EQ(unpair_calls, 0u);
+    EXPECT_FALSE(pending);
+}
+
 TEST(BondRenewal, ResumesAfterCancellationOrTimeoutWithoutRemovingAgain) {
     using SimpleBLE::BondRenewalResult;
     using SimpleBLE::WinRT::replace_bond;
