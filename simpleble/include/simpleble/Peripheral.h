@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -45,6 +46,9 @@ class SIMPLEBLE_EXPORT Peripheral {
     bool is_connectable();
     bool is_paired();
     void unpair();
+    BondRenewalResult renew_bond(bool require_authenticated, bool resume);
+    BondRenewalResult renew_bond(bool require_authenticated, bool resume,
+                                 std::chrono::steady_clock::time_point window_deadline);
 
     /**
      * @brief Provides a list of all services that are available on the peripheral.

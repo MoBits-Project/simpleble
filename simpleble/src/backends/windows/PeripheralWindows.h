@@ -62,6 +62,8 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     virtual bool is_connectable() override;
     virtual bool is_paired() override;
     virtual void unpair() override;
+    BondRenewalResult renew_bond(bool require_authenticated, bool resume,
+                                 std::chrono::steady_clock::time_point window_deadline) override;
 
     virtual std::vector<std::shared_ptr<ServiceBase>> available_services() override;
     virtual std::vector<std::shared_ptr<ServiceBase>> advertised_services() override;
@@ -89,6 +91,11 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
 
   private:
     BluetoothLEDevice device_{nullptr};
+    // Keep GATT connect and bond renewal exclusive for this peripheral.
+    // Renewal state belongs to the caller that reserved this peripheral.
+    std::atomic<bool> connect_or_renew_active_{false};
+    bool bond_renewal_pending_ = false;
+    winrt::Windows::Foundation::IAsyncInfo bond_operation_{nullptr};
 
     // NOTE: Calling device_.Name() or device_.BluetoothAddress() might
     // cause a crash on some devices.
@@ -145,7 +152,7 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
     // etc. Paired devices have their service structure persisted by Windows, so
     // Cached mode often succeeds on reconnect where Uncached fails (observed
     // with certain third-party BLE dongles).
-    bool _attempt_connect(bool use_cached, uint32_t timeout_ms);
+    bool _attempt_connect(bool use_cached, uint32_t timeout_ms, bool& link_security_failure);
 
     gatt_characteristic_t& _fetch_characteristic(const BluetoothUUID& service_uuid,
                                                  const BluetoothUUID& characteristic_uuid);

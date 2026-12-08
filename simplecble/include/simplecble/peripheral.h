@@ -131,6 +131,18 @@ SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_is_paired(simpleble_perip
  */
 SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_unpair(simpleble_peripheral_t handle);
 
+/* Windows only. Replace an existing bond only if its protection can be
+ * preserved. After SIMPLEBLE_BOND_RENEWAL_PENDING, resume the same operation
+ * on this handle with resume=true, without deleting a bond again. */
+SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_renew_bond(simpleble_peripheral_t handle,
+                                                                  bool require_authenticated, bool resume);
+
+/* Like renew_bond, but refuses to remove an existing bond once the remaining
+ * validity of the device's pairing advertisement has elapsed. */
+SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_renew_bond_with_window(simpleble_peripheral_t handle,
+                                                                              bool require_authenticated, bool resume,
+                                                                              uint32_t window_remaining_ms);
+
 /**
  * @brief
  *

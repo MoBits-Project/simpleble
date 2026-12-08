@@ -451,6 +451,17 @@ if(SIMPLEBLE_TEST)
         WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
     target_link_libraries(simpleble_test PRIVATE simpleble::simpleble GTest::gtest)
+
+    if(NOT WIN32)
+        # Run the real Windows scheduler on hosts without WinRT. Only the
+        # apartment initialization is replaced by the test shim.
+        target_sources(simpleble_test PRIVATE
+            test/src/test_mta_bond_renewal.cpp
+            src/backends/windows/MtaManager.cpp)
+        target_include_directories(simpleble_test PRIVATE test/shims)
+        find_package(Threads REQUIRED)
+        target_link_libraries(simpleble_test PRIVATE Threads::Threads)
+    endif()
 endif()
 
 # Apple hosts: PeripheralBaseMacOS writeCommand: against a fake CBPeripheral,

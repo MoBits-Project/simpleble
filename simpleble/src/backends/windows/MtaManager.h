@@ -7,6 +7,7 @@
 #include <future>
 #include <mutex>
 #include <queue>
+#include <stdexcept>
 #include <thread>
 #include <simpleble/Config.h>
 
@@ -22,6 +23,23 @@ public:
     void submit_task(std::function<void()> task);
     void stop();
 
+    // Bond ceremonies can wait for system UI. Run them on a separate MTA
+    // thread while the ordinary BLE execution domain continues to service I/O.
+    template <typename T>
+    T execute_on_separate_mta(std::function<T()> task) {
+        if (in_serialized_task()) {
+            throw std::logic_error("Cannot wait for a separate MTA from a serialized BLE task");
+        }
+        auto result = std::async(std::launch::async, [task = std::move(task)] {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            struct Apartment {
+                ~Apartment() { winrt::uninit_apartment(); }
+            } apartment;
+            return task();
+        });
+        return result.get();
+    }
+
     template<typename T>
     T execute_sync(std::function<T()> task) {
         // The opt-out mode still needs one serialized execution domain: BLE
@@ -30,6 +48,7 @@ public:
         // preserves synchronous callback re-entry without a self-deadlock.
         if (!Config::WinRT::experimental_use_own_mta_apartment) {
             std::lock_guard<std::recursive_mutex> lock(inline_task_mutex_);
+            InlineTaskScope scope;
             try {
                 return task();
             } catch (...) {
@@ -65,6 +84,7 @@ public:
         // See the templated overload above for opt-out serialization.
         if (!Config::WinRT::experimental_use_own_mta_apartment) {
             std::lock_guard<std::recursive_mutex> lock(inline_task_mutex_);
+            InlineTaskScope scope;
             try {
                 task();
                 return;
@@ -98,6 +118,18 @@ public:
     }
 
 private:
+    inline static thread_local bool inside_inline_task_ = false;
+
+    struct InlineTaskScope {
+        const bool previous = inside_inline_task_;
+        InlineTaskScope() { inside_inline_task_ = true; }
+        ~InlineTaskScope() { inside_inline_task_ = previous; }
+    };
+
+    bool in_serialized_task() const {
+        return inside_inline_task_ || std::this_thread::get_id() == mta_thread_id_;
+    }
+
     MtaManager();
     ~MtaManager();
     MtaManager(const MtaManager&) = delete;

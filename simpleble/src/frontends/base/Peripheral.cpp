@@ -46,6 +46,15 @@ bool Peripheral::is_paired() { return (*this)->is_paired(); }
 
 void Peripheral::unpair() { return (*this)->unpair(); }
 
+BondRenewalResult Peripheral::renew_bond(bool require_authenticated, bool resume) {
+    return renew_bond(require_authenticated, resume, std::chrono::steady_clock::time_point::max());
+}
+
+BondRenewalResult Peripheral::renew_bond(bool require_authenticated, bool resume,
+                                         std::chrono::steady_clock::time_point window_deadline) {
+    return (*this)->renew_bond(require_authenticated, resume, window_deadline);
+}
+
 std::vector<Service> Peripheral::services() {
     return Factory::vector(is_connected() ? internal_->available_services() : internal_->advertised_services());
 }
