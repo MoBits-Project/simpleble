@@ -13,14 +13,17 @@ using SimpleBLE::WinRT::ConnectionOperation;
 using SimpleBLE::WinRT::MtaManager;
 using SimpleBLE::WinRT::replace_bond;
 
-class BondRenewalMta : public testing::TestWithParam<bool> {
-    bool previous_mode_ = SimpleBLE::Config::WinRT::experimental_use_own_mta_apartment;
+class ScopedMtaMode {
+  public:
+    explicit ScopedMtaMode(bool managed) { SimpleBLE::Config::WinRT::experimental_use_own_mta_apartment = managed; }
+    ~ScopedMtaMode() { SimpleBLE::Config::WinRT::experimental_use_own_mta_apartment = previous_mode_; }
 
-    void SetUp() override { SimpleBLE::Config::WinRT::experimental_use_own_mta_apartment = GetParam(); }
-    void TearDown() override { SimpleBLE::Config::WinRT::experimental_use_own_mta_apartment = previous_mode_; }
+  private:
+    const bool previous_mode_ = SimpleBLE::Config::WinRT::experimental_use_own_mta_apartment;
 };
 
-TEST_P(BondRenewalMta, GattWriteProgressesWhileSystemConsentIsPending) {
+void expect_gatt_to_progress_during_consent(bool managed) {
+    const ScopedMtaMode mode(managed);
     auto& mta = MtaManager::get();
     std::atomic<bool> target_active{false};
     std::promise<void> consent_requested, release_consent;
@@ -53,11 +56,18 @@ TEST_P(BondRenewalMta, GattWriteProgressesWhileSystemConsentIsPending) {
     EXPECT_TRUE(ConnectionOperation(target_active));
 }
 
-TEST_P(BondRenewalMta, RefusesToWaitFromASerializedCallback) {
+void expect_wait_refused_from_serialized_callback(bool managed) {
+    const ScopedMtaMode mode(managed);
     auto& mta = MtaManager::get();
     mta.execute_sync([&] { EXPECT_THROW(mta.execute_on_separate_mta<bool>([] { return true; }), std::logic_error); });
 }
 
-INSTANTIATE_TEST_SUITE_P(ManagedAndInline, BondRenewalMta, testing::Bool());
-
 }  // namespace
+
+TEST(BondRenewalMta, ManagedGattWriteProgressesDuringConsent) { expect_gatt_to_progress_during_consent(true); }
+
+TEST(BondRenewalMta, InlineGattWriteProgressesDuringConsent) { expect_gatt_to_progress_during_consent(false); }
+
+TEST(BondRenewalMta, ManagedCallbackCannotWaitForConsent) { expect_wait_refused_from_serialized_callback(true); }
+
+TEST(BondRenewalMta, InlineCallbackCannotWaitForConsent) { expect_wait_refused_from_serialized_callback(false); }
