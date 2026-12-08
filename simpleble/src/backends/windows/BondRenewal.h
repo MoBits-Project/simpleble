@@ -1,8 +1,27 @@
 #pragma once
 
 #include <simpleble/Types.h>
+#include <atomic>
 
 namespace SimpleBLE::WinRT {
+
+// Reserve one peripheral across its blocking connect or pairing call.
+class ConnectionOperation {
+  public:
+    explicit ConnectionOperation(std::atomic<bool>& active) : active_(active), acquired_(!active_.exchange(true)) {}
+    ~ConnectionOperation() {
+        if (acquired_) active_.store(false);
+    }
+
+    ConnectionOperation(const ConnectionOperation&) = delete;
+    ConnectionOperation& operator=(const ConnectionOperation&) = delete;
+
+    explicit operator bool() const { return acquired_; }
+
+  private:
+    std::atomic<bool>& active_;
+    const bool acquired_;
+};
 
 inline bool can_replace_bond(bool require_authenticated, bool is_paired, bool encryption_only) {
     // ConfirmOnly cannot supply the credentials for an authenticated bond.

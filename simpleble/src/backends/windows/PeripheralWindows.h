@@ -90,7 +90,9 @@ class PeripheralWindows : public PeripheralBase, public std::enable_shared_from_
 
   private:
     BluetoothLEDevice device_{nullptr};
-    // Both fields belong to the serialized MTA execution domain.
+    // Keep GATT connect and bond renewal exclusive for this peripheral.
+    // Renewal state belongs to the caller that reserved this peripheral.
+    std::atomic<bool> connect_or_renew_active_{false};
     bool bond_renewal_pending_ = false;
     winrt::Windows::Foundation::IAsyncInfo bond_operation_{nullptr};
 

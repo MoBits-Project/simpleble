@@ -145,6 +145,9 @@ void PeripheralWindows::connect() {
     const auto connect_lifetime = shared_from_this();
     (void)connect_lifetime;
 
+    ConnectionOperation operation(connect_or_renew_active_);
+    if (!operation) throw SimpleBLE::Exception::OperationFailed("Connection or bond renewal is already in progress");
+
     if (SimpleBLE::Config::WinRT::use_deferred_disconnect) {
         if (connection_state_ == ConnectionState::Disconnecting) {
             throw SimpleBLE::Exception::OperationFailed("Device is still disconnecting");
@@ -482,13 +485,17 @@ void PeripheralWindows::unpair() { throw Exception::OperationNotSupported(); }
 
 BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool resume) {
     using namespace winrt::Windows::Devices::Enumeration;
-    return MtaManager::get().execute_sync<BondRenewalResult>([this, require_authenticated, resume]() {
-        const auto failure = [this]() {
-            return bond_renewal_pending_ ? BondRenewalResult::Pending : BondRenewalResult::Refused;
-        };
-        if (resume != bond_renewal_pending_ || require_authenticated) return failure();
+    const auto renewal_lifetime = shared_from_this();
+    (void)renewal_lifetime;
+    ConnectionOperation operation(connect_or_renew_active_);
+    if (!operation) return BondRenewalResult::Refused;
+    const auto failure = [this]() {
+        return bond_renewal_pending_ ? BondRenewalResult::Pending : BondRenewalResult::Refused;
+    };
+    if (resume != bond_renewal_pending_ || require_authenticated) return failure();
 
-        try {
+    try {
+        return MtaManager::get().execute_on_separate_mta<BondRenewalResult>([this, resume, failure]() {
             if (bond_operation_ && bond_operation_.Status() == Foundation::AsyncStatus::Started) {
                 return failure();
             }
@@ -522,8 +529,7 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
                 return BondRenewalResult::Completed;
             }
             if (resume && !pairing.CanPair()) return failure();
-            if (!resume &&
-                !can_replace_bond(require_authenticated, paired, paired && pairing.ProtectionLevel() == protection)) {
+            if (!resume && !can_replace_bond(false, paired, paired && pairing.ProtectionLevel() == protection)) {
                 return failure();
             }
 
@@ -548,12 +554,17 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
                 std::atomic<bool>& accepting;
                 ~PairingRegistration() {
                     accepting.store(false);
-                    custom.PairingRequested(token);
+                    try {
+                        custom.PairingRequested(token);
+                    } catch (...) {
+                    }
                 }
             } registration{custom, token, *accepting};
 
-            _finalize_connection_locked_mta(device, generation, false);
-            device.Close();
+            MtaManager::get().execute_sync([this, device, generation]() {
+                _finalize_connection_locked_mta(device, generation, false);
+                device.Close();
+            });
             return replace_bond(
                 bond_renewal_pending_, resume, [&]() { return pairing.UnpairAsync(); },
                 [&](const auto& operation) {
@@ -571,10 +582,10 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
                             paired_result.Status() == DevicePairingResultStatus::AlreadyPaired) &&
                            has_encryption(paired_result.ProtectionLevelUsed());
                 });
-        } catch (...) {
-            return failure();
-        }
-    });
+        });
+    } catch (...) {
+        return failure();
+    }
 }
 
 SharedPtrVector<ServiceBase> PeripheralWindows::available_services() {
