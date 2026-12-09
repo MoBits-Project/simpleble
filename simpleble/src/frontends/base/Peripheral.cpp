@@ -55,6 +55,10 @@ BondRenewalResult Peripheral::renew_bond(bool require_authenticated, bool resume
     return (*this)->renew_bond(require_authenticated, resume, window_deadline);
 }
 
+BondRenewalResult Peripheral::pair_with_passkey(uint32_t passkey, std::chrono::steady_clock::time_point deadline) {
+    return (*this)->pair_with_passkey(passkey, deadline);
+}
+
 std::vector<Service> Peripheral::services() {
     return Factory::vector(is_connected() ? internal_->available_services() : internal_->advertised_services());
 }

@@ -50,6 +50,10 @@ class PeripheralBase {
         return BondRenewalResult::Refused;
     }
 
+    virtual BondRenewalResult pair_with_passkey(uint32_t, std::chrono::steady_clock::time_point) {
+        return BondRenewalResult::Refused;
+    }
+
     /**
      * Available services (if the peripheral is connected).
      */
