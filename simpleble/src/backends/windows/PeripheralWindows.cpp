@@ -24,9 +24,11 @@
 #include "winrt/Windows.Storage.Streams.h"
 #include "winrt/base.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <iostream>
+#include <string_view>
 #include <thread>
 
 using namespace SimpleBLE;
@@ -589,6 +591,96 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
         });
     } catch (...) {
         return failure();
+    }
+}
+
+BondRenewalResult PeripheralWindows::pair_with_passkey(uint32_t passkey, std::chrono::steady_clock::time_point deadline) {
+    using namespace winrt::Windows::Devices::Enumeration;
+    if (passkey > 999999 || std::chrono::steady_clock::now() >= deadline) return BondRenewalResult::Refused;
+    const auto self = shared_from_this();
+    ConnectionOperation operation(connect_or_renew_active_);
+    if (!operation || bond_renewal_pending_) return BondRenewalResult::Refused;
+
+    try {
+        return MtaManager::get().execute_on_separate_mta<BondRenewalResult>([this, self, passkey, deadline]() {
+            if (bond_operation_ && bond_operation_.Status() == Foundation::AsyncStatus::Started) return BondRenewalResult::Refused;
+            bond_operation_ = nullptr;
+            BluetoothLEDevice device = nullptr;
+            uint64_t generation = 0;
+            {
+                std::lock_guard<std::mutex> lock(disconnection_mutex_);
+                device = device_;
+                generation = connection_generation_;
+            }
+            if (!device) return BondRenewalResult::Refused;
+            const auto on_candidate = [self, device, generation]() {
+                std::lock_guard<std::mutex> lock(self->disconnection_mutex_);
+                return self->connection_generation_ == generation && self->device_ == device &&
+                       device.ConnectionStatus() == BluetoothConnectionStatus::Connected;
+            };
+            if (!on_candidate()) return BondRenewalResult::Refused;
+            const auto info = device.DeviceInformation();
+            const auto pairing = info.Pairing();
+            if (pairing.IsPaired()) {
+                // The caller authenticated this candidate on the existing
+                // link. Remove only this WinRT device's stale registration.
+                // Unpair disconnects the link; a fresh verification is
+                // required before this API can use a new PIN.
+                if (!on_candidate() || std::chrono::steady_clock::now() >= deadline)
+                    return BondRenewalResult::Refused;
+                const auto unpair = pairing.UnpairAsync();
+                bond_operation_ = unpair.as<Foundation::IAsyncInfo>();
+                const auto status = async_get_for(unpair, TEN_SECONDS_IN_MSECS).Status();
+                return status == DeviceUnpairingResultStatus::Unpaired ||
+                               status == DeviceUnpairingResultStatus::AlreadyUnpaired
+                           ? BondRenewalResult::Pending : BondRenewalResult::Refused;
+            }
+            if (!pairing.CanPair()) return BondRenewalResult::Refused;
+            const auto custom = pairing.Custom();
+            if (!custom) return BondRenewalResult::Refused;
+
+            // The event revoker and the exchange both expire this PIN. A
+            // parallel callback, a different ceremony or a replacement link
+            // cannot reuse it.
+            auto pin = std::make_shared<std::atomic<uint32_t>>(passkey);
+            auto submitted = std::make_shared<std::atomic<bool>>(false);
+            constexpr uint32_t spent = UINT32_MAX;
+            const auto registration = custom.PairingRequested(winrt::auto_revoke,
+                [pin, submitted, deadline, target = info.Id(), on_candidate](
+                    const DeviceInformationCustomPairing&, const DevicePairingRequestedEventArgs& args) {
+                    if (args.PairingKind() != DevicePairingKinds::ProvidePin ||
+                        args.DeviceInformation().Id() != target ||
+                        std::chrono::steady_clock::now() >= deadline || !on_candidate()) return;
+                    uint32_t value = pin->exchange(spent);
+                    if (value == spent) return;
+                    std::array<wchar_t, 6> digits{};
+                    for (auto digit = digits.rbegin(); digit != digits.rend(); ++digit) {
+                        *digit = static_cast<wchar_t>(L'0' + value % 10);
+                        value /= 10;
+                    }
+                    args.Accept(winrt::hstring{std::wstring_view{digits.data(), digits.size()}});
+                    submitted->store(true);
+                });
+            struct ExpirePin {
+                std::atomic<uint32_t>& pin;
+                ~ExpirePin() { pin.store(UINT32_MAX); }
+            } expire{*pin};
+
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0 || !on_candidate()) return BondRenewalResult::Refused;
+            constexpr auto protection = DevicePairingProtectionLevel::EncryptionAndAuthentication;
+            const auto pair_operation = custom.PairAsync(DevicePairingKinds::ProvidePin, protection);
+            bond_operation_ = pair_operation.as<Foundation::IAsyncInfo>();
+            const auto timeout = static_cast<uint32_t>(std::min<int64_t>(remaining, kBondPairingTimeoutMs));
+            const auto result = async_get_for(pair_operation, timeout);
+            return submitted->load() && std::chrono::steady_clock::now() < deadline &&
+                   on_candidate() && result.Status() == DevicePairingResultStatus::Paired &&
+                   result.ProtectionLevelUsed() == protection
+                       ? BondRenewalResult::Completed : BondRenewalResult::Refused;
+        });
+    } catch (...) {
+        return BondRenewalResult::Refused;
     }
 }
 

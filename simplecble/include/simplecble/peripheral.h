@@ -143,6 +143,14 @@ SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_renew_bond_with_window(si
                                                                               bool require_authenticated, bool resume,
                                                                               uint32_t window_remaining_ms);
 
+/* Windows only. Uses the current candidate connection and authenticated
+ * encryption. The six-digit PIN comes from the caller's authenticated
+ * channel. remaining_ms is bounded to 1..60000. A result of
+ * SIMPLEBLE_BOND_RENEWAL_PENDING means the targeted OS bond was removed
+ * and the caller must establish a new authenticated candidate link. */
+SIMPLECBLE_EXPORT simpleble_err_t simpleble_peripheral_pair_with_passkey(simpleble_peripheral_t handle,
+                                                                        uint32_t passkey, uint32_t remaining_ms);
+
 /**
  * @brief
  *

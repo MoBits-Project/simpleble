@@ -227,6 +227,22 @@ simpleble_err_t simpleble_peripheral_renew_bond_with_window(simpleble_peripheral
     return SIMPLEBLE_FAILURE;
 }
 
+simpleble_err_t simpleble_peripheral_pair_with_passkey(simpleble_peripheral_t handle, uint32_t passkey,
+                                                        uint32_t remaining_ms) {
+    if (handle == nullptr || passkey > 999999 || remaining_ms == 0 || remaining_ms > 60000) {
+        return SIMPLEBLE_FAILURE;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(remaining_ms);
+    try {
+        const auto result = static_cast<SimpleBLE::Peripheral*>(handle)->pair_with_passkey(passkey, deadline);
+        if (result == SimpleBLE::BondRenewalResult::Completed) return SIMPLEBLE_SUCCESS;
+        if (result == SimpleBLE::BondRenewalResult::Pending) return SIMPLEBLE_BOND_RENEWAL_PENDING;
+        return SIMPLEBLE_FAILURE;
+    } catch (...) {
+        return SIMPLEBLE_FAILURE;
+    }
+}
+
 size_t simpleble_peripheral_services_count(simpleble_peripheral_t handle) {
     if (handle == nullptr) {
         return 0;

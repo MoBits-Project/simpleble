@@ -50,6 +50,11 @@ class SIMPLEBLE_EXPORT Peripheral {
     BondRenewalResult renew_bond(bool require_authenticated, bool resume,
                                  std::chrono::steady_clock::time_point window_deadline);
 
+    // Windows. The caller obtained the PIN over the same authenticated
+    // candidate link. If a stale OS bond was removed, Pending requires a
+    // new authenticated link and PIN before another call.
+    BondRenewalResult pair_with_passkey(uint32_t passkey, std::chrono::steady_clock::time_point deadline);
+
     /**
      * @brief Provides a list of all services that are available on the peripheral.
      *
