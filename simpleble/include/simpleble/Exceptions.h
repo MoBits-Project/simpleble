@@ -63,6 +63,14 @@ class SIMPLEBLE_EXPORT LinkSecurityFailure : public OperationFailed {
     LinkSecurityFailure() : OperationFailed("GATT requires link authentication or encryption") {}
 };
 
+// The peer no longer has the bond this host still holds (CoreBluetooth
+// CBErrorPeerRemovedPairingInformation). The host's record is stale; nothing
+// on this link can succeed until the host's record is removed.
+class SIMPLEBLE_EXPORT PeerRemovedPairing : public OperationFailed {
+  public:
+    explicit PeerRemovedPairing(const std::string& what) : OperationFailed(what) {}
+};
+
 class SIMPLEBLE_EXPORT WinRTException : public BaseException {
   public:
     WinRTException(int32_t err_code, const std::string& err_msg);

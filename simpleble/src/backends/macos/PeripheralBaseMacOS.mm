@@ -626,6 +626,15 @@
         NSString* errorMessage = [error localizedDescription];
         NSString* exceptionMessage = [NSString stringWithFormat:@"%@ failed: %@", formattedString, errorMessage];
         NSLog(@"%@", exceptionMessage);
+        // Keep the reasons callers act on: by domain and code, never by the
+        // (localized) message text.
+        if ([error.domain isEqualToString:CBErrorDomain] && error.code == CBErrorPeerRemovedPairingInformation) {
+            throw SimpleBLE::Exception::PeerRemovedPairing([exceptionMessage UTF8String]);
+        }
+        if ([error.domain isEqualToString:CBATTErrorDomain] &&
+            (error.code == CBATTErrorInsufficientAuthentication || error.code == CBATTErrorInsufficientEncryption)) {
+            throw SimpleBLE::Exception::LinkSecurityFailure();
+        }
         throw SimpleBLE::Exception::OperationFailed([exceptionMessage UTF8String]);
     }
 }
