@@ -14,6 +14,8 @@ typedef enum {
     SIMPLEBLE_FAILURE = 1,
     SIMPLEBLE_LINK_SECURITY_FAILURE = 2,
     SIMPLEBLE_BOND_RENEWAL_PENDING = 3,
+    /* The peer removed the bond this host still holds (macOS). */
+    SIMPLEBLE_PEER_REMOVED_PAIRING = 4,
 } simpleble_err_t;
 
 typedef struct {

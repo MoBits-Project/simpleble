@@ -125,6 +125,8 @@ simpleble_err_t simpleble_peripheral_connect(simpleble_peripheral_t handle) {
         return SIMPLEBLE_SUCCESS;
     } catch (const SimpleBLE::Exception::LinkSecurityFailure&) {
         return SIMPLEBLE_LINK_SECURITY_FAILURE;
+    } catch (const SimpleBLE::Exception::PeerRemovedPairing&) {
+        return SIMPLEBLE_PEER_REMOVED_PAIRING;
     } catch (...) {
         return SIMPLEBLE_FAILURE;
     }
@@ -380,6 +382,10 @@ simpleble_err_t simpleble_peripheral_read(simpleble_peripheral_t handle, simpleb
         memcpy(*data, read_data.data(), *data_length);
 
         return SIMPLEBLE_SUCCESS;
+    } catch (const SimpleBLE::Exception::LinkSecurityFailure&) {
+        return SIMPLEBLE_LINK_SECURITY_FAILURE;
+    } catch (const SimpleBLE::Exception::PeerRemovedPairing&) {
+        return SIMPLEBLE_PEER_REMOVED_PAIRING;
     } catch (...) {
         return SIMPLEBLE_FAILURE;
     }
