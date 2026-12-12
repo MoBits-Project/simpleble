@@ -519,7 +519,7 @@ BondRenewalResult PeripheralWindows::renew_bond(bool require_authenticated, bool
             if (!device || device.BluetoothAddress() != address) return failure();
 
             const auto pairing = device.DeviceInformation().Pairing();
-            constexpr auto protection = DevicePairingProtectionLevel::Encryption;
+            static constexpr auto protection = DevicePairingProtectionLevel::Encryption;
             const auto has_encryption = [](DevicePairingProtectionLevel used) {
                 return used == protection || used == DevicePairingProtectionLevel::EncryptionAndAuthentication;
             };
@@ -644,7 +644,7 @@ BondRenewalResult PeripheralWindows::pair_with_passkey(uint32_t passkey, std::ch
             // cannot reuse it.
             auto pin = std::make_shared<std::atomic<uint32_t>>(passkey);
             auto submitted = std::make_shared<std::atomic<bool>>(false);
-            constexpr uint32_t spent = UINT32_MAX;
+            static constexpr uint32_t spent = UINT32_MAX;
             const auto registration = custom.PairingRequested(winrt::auto_revoke,
                 [pin, submitted, deadline, target = info.Id(), on_candidate](
                     const DeviceInformationCustomPairing&, const DevicePairingRequestedEventArgs& args) {
