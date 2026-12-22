@@ -464,8 +464,10 @@ if(SIMPLEBLE_TEST)
     endif()
 endif()
 
-# Apple hosts: PeripheralBaseMacOS writeCommand: against a fake CBPeripheral,
-# built once with the iOS write policy (1) and once with the macOS one (0).
+# Apple hosts: PeripheralBaseMacOS against a fake CBPeripheral: writeCommand:
+# (write_command_credit_test) and the waits for CoreBluetooth's completions
+# (gatt_wait_test), each built once with the iOS write policy (1) and once with
+# the macOS one (0).
 # Only the sources the backend file needs are compiled in, so each executable
 # holds exactly one PeripheralBaseMacOS.
 option(SIMPLEBLE_TEST_APPLE_WRITE_CREDIT "Build the CoreBluetooth write without response credit test" OFF)
@@ -474,9 +476,15 @@ if(SIMPLEBLE_TEST_APPLE_WRITE_CREDIT)
         message(FATAL_ERROR "SIMPLEBLE_TEST_APPLE_WRITE_CREDIT needs a macOS host build")
     endif()
     foreach(policy IN ITEMS 0 1)
-        set(write_credit_test simpleble_write_credit_test_${policy})
-        add_executable(${write_credit_test}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test/apple/write_command_credit_test.mm
+    foreach(apple_test IN ITEMS write_credit gatt_wait)
+        set(apple_target simpleble_${apple_test}_test_${policy})
+        if(apple_test STREQUAL "write_credit")
+            set(apple_test_source write_command_credit_test.mm)
+        else()
+            set(apple_test_source gatt_wait_test.mm)
+        endif()
+        add_executable(${apple_target}
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/apple/${apple_test_source}
             ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/macos/PeripheralBaseMacOS.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/macos/Utils.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/common/ServiceBase.cpp
@@ -484,19 +492,20 @@ if(SIMPLEBLE_TEST_APPLE_WRITE_CREDIT)
             ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/common/DescriptorBase.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/src/Exceptions.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/src/Logging.cpp)
-        set_target_properties(${write_credit_test} PROPERTIES
+        set_target_properties(${apple_target} PROPERTIES
             CXX_STANDARD 17
             CXX_STANDARD_REQUIRED YES
             CXX_EXTENSIONS NO)
-        target_include_directories(${write_credit_test} PRIVATE
+        target_include_directories(${apple_target} PRIVATE
             ${SIMPLEBLE_PRIVATE_INCLUDES}
             ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/macos
             ${PROJECT_BINARY_DIR}/export)
-        target_compile_definitions(${write_credit_test} PRIVATE
+        target_compile_definitions(${apple_target} PRIVATE
             ${PRIVATE_COMPILE_DEFINITIONS}
             SIMPLEBLE_STATIC_DEFINE
             SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT=${policy})
-        target_compile_options(${write_credit_test} PRIVATE -fobjc-arc)
-        target_link_libraries(${write_credit_test} PRIVATE "-framework Foundation" "-framework CoreBluetooth")
+        target_compile_options(${apple_target} PRIVATE -fobjc-arc)
+        target_link_libraries(${apple_target} PRIVATE "-framework Foundation" "-framework CoreBluetooth")
+    endforeach()
     endforeach()
 endif()
