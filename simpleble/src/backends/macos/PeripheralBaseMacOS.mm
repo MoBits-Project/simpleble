@@ -498,32 +498,29 @@ typedef NS_ENUM(NSUInteger, BleOperation) {
         throw SimpleBLE::Exception::OperationNotSupported("write_command", uuid);
     }
 
-    CharacteristicExtras* characteristicExtras = [self.characteristicExtras objectForKey:characteristic_uuid];
-    BleTask* task = characteristicExtras.task;
-
-    @synchronized(task) {
-        // NOTE: This write is unacknowledged.
+    // NOTE: This write is unacknowledged. It does not take the characteristic's
+    // task lock: a request holds that lock until its response, and ATT allows
+    // commands while a response is outstanding.
 #if SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT
-        // Read under the same lock as the write, so no other write of this
-        // peripheral uses the credit in between.
-        BOOL accepted = NO;
-        @synchronized(self) {
-            accepted = self.peripheral.canSendWriteWithoutResponse;
-            if (accepted) {
-                [self.peripheral writeValue:payload forCharacteristic:characteristic type:CBCharacteristicWriteWithoutResponse];
-            }
-        }
-
-        if (!accepted) {
-            throw SimpleBLE::Exception::OperationFailed("Characteristic " + std::string([characteristic.UUID.UUIDString UTF8String]) +
-                                                        " Write Command refused: no write without response credit");
-        }
-#else
-        @synchronized(self) {
+    // Read under the same lock as the write, so no other write of this
+    // peripheral uses the credit in between.
+    BOOL accepted = NO;
+    @synchronized(self) {
+        accepted = self.peripheral.canSendWriteWithoutResponse;
+        if (accepted) {
             [self.peripheral writeValue:payload forCharacteristic:characteristic type:CBCharacteristicWriteWithoutResponse];
         }
-#endif
     }
+
+    if (!accepted) {
+        throw SimpleBLE::Exception::OperationFailed("Characteristic " + std::string([characteristic.UUID.UUIDString UTF8String]) +
+                                                    " Write Command refused: no write without response credit");
+    }
+#else
+    @synchronized(self) {
+        [self.peripheral writeValue:payload forCharacteristic:characteristic type:CBCharacteristicWriteWithoutResponse];
+    }
+#endif
 }
 
 - (void)notify:(NSString*)service_uuid

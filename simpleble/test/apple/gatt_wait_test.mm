@@ -265,6 +265,24 @@ static void testTimeoutAndLateCompletion() {
     CHECK(request() == 1);
 }
 
+static void testCommandPassesAPendingRequest() {
+    const int before = fake.commands;
+    Pending write([] { return request(); });
+    const auto start = Clock::now();
+    CHECK(command() == 1);
+    CHECK(msSince(start) < 1000);  // Not until the request's 2 s limit.
+    CHECK(fake.commands == before + 1 && write.result == -1);
+#if SIMPLEBLE_APPLE_WRITE_COMMAND_NEEDS_CREDIT
+    // Without credit it is still refused at once and never sent.
+    fake.canSendWriteWithoutResponse = NO;
+    CHECK(command() == 0);
+    CHECK(fake.commands == before + 1 && write.result == -1);
+    fake.canSendWriteWithoutResponse = YES;
+#endif
+    answerWrite(nil);
+    CHECK(write.join() == 1);  // The command did not end the request.
+}
+
 static void testOtherCompletionsDoNotEndAWrite() {
     Pending write([] { return request(); });
     dispatch_sync(fake.queue, ^{
@@ -365,6 +383,7 @@ int main() {
         testWakesOnCompletion();
         testError();
         testTimeoutAndLateCompletion();
+        testCommandPassesAPendingRequest();
         testOtherCompletionsDoNotEndAWrite();
         testNotifyingRead();
         testDisconnect();
@@ -377,6 +396,6 @@ int main() {
         std::fprintf(stderr, "gatt wait: %d failure(s)\n", failures.load());
         return EXIT_FAILURE;
     }
-    std::printf("gatt wait: wake on completion, error, 2 s timeout, late completion, disconnect, no missed wakeup PASS (fake peripheral)\n");
+    std::printf("gatt wait: wake on completion, error, 2 s timeout, late completion, command during a request, disconnect, no missed wakeup PASS (fake peripheral)\n");
     return EXIT_SUCCESS;
 }
